@@ -1,0 +1,53 @@
+name: Sync main with upstream
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout upstream main
+        uses: actions/checkout@v4
+        with:
+          repository: VoxDroid/KemonoDownloader
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch this fork's main
+        run: |
+          git remote add fork "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git fetch fork main
+
+      - name: Guard - protect any custom commits on main
+        run: |
+          set -euo pipefail
+          WF=".github/workflows/sync-upstream.yml"
+          base=$(git merge-base HEAD fork/main)
+          changed=$(git diff --name-only "$base" fork/main | grep -vxF "$WF" || true)
+          if [ -n "$changed" ]; then
+            echo "::error::Fork main has changes other than $WF. Sync aborted to protect your work:"
+            echo "$changed"
+            exit 1
+          fi
+
+      - name: Restore workflow file and push to fork main
+        run: |
+          set -euo pipefail
+          WF=".github/workflows/sync-upstream.yml"
+          git checkout fork/main -- "$WF"
+          git add "$WF"
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'chore: keep auto-sync workflow'
+          fi
+          git push --force fork HEAD:refs/heads/main
